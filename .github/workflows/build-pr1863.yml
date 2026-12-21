@@ -29,12 +29,17 @@ jobs:
         run: |
           python - <<'PY'
           from pathlib import Path
-          import re
 
           # Accept active outline versions while retaining the official 18.9.0 API.
           p = Path("deebot_client/messages/json/map/__init__.py")
           s = p.read_text()
-          pattern = r'(?ms)^        if \\(outline_version := data\\.get\\("outlineVer"\\)\\) == "0":.*?^        event_bus\\.notify\\(MapInfoEvent\\(map_id=data\\["mid"\\], info=data\\["info"\\]\\)\\)'
+          old_start = '        if (outline_version := data.get("outlineVer")) == "0":'
+          old_end = '        event_bus.notify(MapInfoEvent(map_id=data["mid"], info=data["info"]))'
+          a = s.find(old_start)
+          b = s.find(old_end, a)
+          if a < 0 or b < 0:
+              raise SystemExit("Could not locate OnMapInfoV2 handler anchors")
+          b += len(old_end)
           replacement = '''        if data.get("outlineVer") == "0":
                       # Skip it as it will be sent for non-active maps
                       return HandlingResult.success()
@@ -44,10 +49,7 @@ jobs:
                       return HandlingResult.analyse()
 
                   event_bus.notify(MapInfoEvent(map_id=data["mid"], info=info))'''
-          s, n = re.subn(pattern, lambda _: replacement, s, count=1)
-          if n != 1:
-              raise SystemExit("Could not patch OnMapInfoV2 handler")
-          p.write_text(s)
+          p.write_text(s[:a] + replacement + s[b:])
 
           # Ignore unknown map-layer types without rejecting the complete map.
           p = Path("src/map/map_info.rs")
@@ -61,8 +63,14 @@ jobs:
           #[derive(Debug)]
           struct MaybeMapInfoTypeEntry(Option<MapInfoTypeEntry>);""", 1)
 
-          pattern = r"(?s)impl<'de> Deserialize<'de> for MapInfoTypeEntry \\{.*?\\n\\}"
-          replacement = r'''impl<'de> Deserialize<'de> for MaybeMapInfoTypeEntry {
+          old_start = "impl<'de> Deserialize<'de> for MapInfoTypeEntry {"
+          old_end = "\n}\n\n#[pyclass]"
+          a = s.find(old_start)
+          b = s.find(old_end, a)
+          if a < 0 or b < 0:
+              raise SystemExit("Could not locate MapInfoTypeEntry deserializer")
+          b += 2
+          replacement = '''impl<'de> Deserialize<'de> for MaybeMapInfoTypeEntry {
               fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
               where
                   D: Deserializer<'de>,
@@ -85,24 +93,26 @@ jobs:
                   ))))
               }
           }'''
-          s, n = re.subn(pattern, lambda _: replacement, s, count=1)
-          if n != 1:
-              raise SystemExit("Could not patch MapInfoTypeEntry deserializer")
+          s = s[:a] + replacement + s[b:]
 
-          pattern = r"(?s)        let entries: Vec<MapInfoTypeEntry> = serde_json::from_slice\\(&raw\\).*?        \\}\\);"
+          old_start = "        let entries: Vec<MapInfoTypeEntry> = serde_json::from_slice(&raw)"
+          old_end = "        });"
+          a = s.find(old_start)
+          b = s.find(old_end, a)
+          if a < 0 or b < 0:
+              raise SystemExit("Could not locate MapInfo::set deserializer")
+          b += len(old_end)
           replacement = """        let entries: Vec<MaybeMapInfoTypeEntry> = serde_json::from_slice(&raw)
-                      .map_err(|err| PyValueError::new_err(format!("Invalid map info: {err}")))?;
-                  entries
-                      .into_iter()
-                      .filter_map(|MaybeMapInfoTypeEntry(entry)| entry)
-                      .for_each(|MapInfoTypeEntry(t, v)| {
-                          if !v.is_empty() {
-                              self.data.insert(t, v);
-                          }
-                      });"""
-          s, n = re.subn(pattern, lambda _: replacement, s, count=1)
-          if n != 1:
-              raise SystemExit("Could not patch MapInfo::set deserializer")
+                  .map_err(|err| PyValueError::new_err(format!("Invalid map info: {err}")))?;
+              entries
+                  .into_iter()
+                  .filter_map(|MaybeMapInfoTypeEntry(entry)| entry)
+                  .for_each(|MapInfoTypeEntry(t, v)| {
+                      if !v.is_empty() {
+                          self.data.insert(t, v);
+                      }
+                  });"""
+          s = s[:a] + replacement + s[b:]
           p.write_text(s)
 
           assert "class AccountCredentials" in Path("deebot_client/models.py").read_text()
