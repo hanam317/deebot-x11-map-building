@@ -156,7 +156,7 @@ jobs:
               if len(metadata_files) != 1:
                   raise SystemExit(f"Expected one wheel METADATA file, found: {metadata_files}")
               metadata = z.read(metadata_files[0]).decode()
-              if "\\nVersion: 18.9.0\\n" not in "\\n" + metadata:
+              if "Version: 18.9.0" not in metadata.splitlines():
                   raise SystemExit("Wheel metadata version is not 18.9.0")
               if not any(n.endswith(".so") for n in z.namelist()):
                   raise SystemExit("Compiled Rust extension missing from wheel")
