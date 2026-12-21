@@ -61,6 +61,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create pr1863-wheel-2 dist/*.whl \
+          gh release create --repo hanam317/deebot-x11-map-building pr1863-wheel-2 dist/*.whl \
             --title "deebot-client PR 1863 wheel" \
             --notes "Built from hezide/client.py commit c7a38f7e0d81ae998ee3d457660406a6af4a9f56 for CPython 3.14, Linux x86_64 musllinux_1_2."
