@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -55,3 +55,11 @@ jobs:
           path: source/dist/*.whl
           if-no-files-found: error
           retention-days: 7
+
+      - name: Publish wheel as a GitHub Release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create pr1863-wheel-1 source/dist/*.whl \
+            --title "deebot-client PR 1863 wheel" \
+            --notes "Built from hezide/client.py commit c7a38f7e0d81ae998ee3d457660406a6af4a9f56 for CPython 3.14, Linux x86_64 musllinux_1_2."
