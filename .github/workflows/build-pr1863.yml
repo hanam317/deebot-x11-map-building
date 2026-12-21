@@ -1,0 +1,57 @@
+name: Build PR 1863 deebot-client wheel
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-pr1863.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build CPython 3.14 x86_64 musllinux wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out the exact PR 1863 source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: hezide/client.py
+          ref: c7a38f7e0d81ae998ee3d457660406a6af4a9f56
+          path: source
+          persist-credentials: false
+
+      - name: Build wheel for Home Assistant OS (x86_64, musllinux)
+        uses: PyO3/maturin-action@86b9d133d34bc1b40018696f782949dac11bd380 # v1.49.4
+        with:
+          command: build
+          maturin-version: v1.15.0
+          target: x86_64
+          manylinux: musllinux_1_2
+          working-directory: source
+          args: --release --out dist -i python3.14
+
+      - name: Verify wheel metadata
+        working-directory: source
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          wheels = list(Path("dist").glob("*.whl"))
+          if len(wheels) != 1:
+              raise SystemExit(f"Expected exactly one wheel, found: {wheels}")
+          name = wheels[0].name
+          print(f"Built wheel: {name}")
+          if "cp314" not in name or "x86_64" not in name or "musllinux" not in name:
+              raise SystemExit(f"Wheel tags do not match the target: {name}")
+          PY
+
+      - name: Upload wheel artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: deebot-client-pr1863-cp314-x86_64-musllinux
+          path: source/dist/*.whl
+          if-no-files-found: error
+          retention-days: 7
