@@ -24,15 +24,137 @@ jobs:
           path: source
           persist-credentials: false
 
-      - name: Apply only the PR 1863 map compatibility patch
+      - name: Apply PR 1863 map compatibility changes to 18.9.0
         working-directory: source
         run: |
-          curl --fail --silent --show-error --location https://github.com/DeebotUniverse/client.py/pull/1863.patch -o /tmp/pr1863.patch
-          git apply --check /tmp/pr1863.patch
-          git apply /tmp/pr1863.patch
-          grep -q "class AccountCredentials" deebot_client/models.py
-          grep -q "outlineVer" deebot_client/messages/json/map/__init__.py
-          grep -q "MaybeMapInfoTypeEntry" src/map/map_info.rs
+          python - <<'PY'
+          from pathlib import Path
+
+          # Apply the small Python-side outlineVer change without changing the 18.9.0 API.
+          p = Path("deebot_client/messages/json/map/__init__.py")
+          s = p.read_text()
+          old = '''        if (outline_version := data.get("outlineVer")) == "0":
+              # Skip it as it will be sent for non-active maps
+              return HandlingResult.success()
+          if outline_version != "1":
+              # Unsupported version
+              return HandlingResult.analyse()
+
+          event_bus.notify(MapInfoEvent(map_id=data["mid"], info=data["info"]))'''
+          new = '''        if data.get("outlineVer") == "0":
+              # Skip it as it will be sent for non-active maps
+              return HandlingResult.success()
+
+          # outlineVer tracks the firmware map revision; accept any active revision.
+          if not (info := data.get("info")):
+              return HandlingResult.analyse()
+
+          event_bus.notify(MapInfoEvent(map_id=data["mid"], info=info))'''
+          if old not in s:
+              raise SystemExit("Could not locate 18.9.0 OnMapInfoV2 code block")
+          p.write_text(s.replace(old, new, 1))
+
+          # Apply the Rust unknown-layer handling from PR #1863 using stable anchors.
+          p = Path("src/map/map_info.rs")
+          s = p.read_text()
+          old = '''#[derive(Debug)]
+          struct MapInfoTypeEntry(MapInfoType, Vec<MapInfoTypeDataEntry>);
+
+          #[derive(Debug)]
+          struct MapInfoLayer'''
+          new = '''#[derive(Debug)]
+          struct MapInfoTypeEntry(MapInfoType, Vec<MapInfoTypeDataEntry>);
+
+          /// Map info entry, None if the layer type is unknown.
+          #[derive(Debug)]
+          struct MaybeMapInfoTypeEntry(Option<MapInfoTypeEntry>);
+
+          #[derive(Debug)]
+          struct MapInfoLayer'''
+          if old not in s:
+              raise SystemExit("Could not locate MapInfoTypeEntry declaration")
+          s = s.replace(old, new, 1)
+
+          old = '''impl<'de> Deserialize<'de> for MapInfoTypeEntry {
+              fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+              where
+                  D: Deserializer<'de>,
+              {
+                  let raw: Vec<String> = Vec::deserialize(deserializer)?;
+
+                  if let Some((first, rest)) = raw.split_first() {
+                      let map_info_type =
+                          MapInfoType::try_from(first.as_str()).map_err(serde::de::Error::custom)?;
+                      Ok(MapInfoTypeEntry(
+                          map_info_type,
+                          match map_info_type {
+                              MapInfoType::Outline => process_map_info_outline_entries(rest),
+                              MapInfoType::Room => process_map_info_room_entries(rest),
+                              MapInfoType::BlockLine => process_map_info_room_entries(rest),
+                              MapInfoType::Unknown5 => Vec::new(),
+                          },
+                      ))
+                  } else {
+                      Err(serde::de::Error::custom("Empty map info entry"))
+                  }
+              }
+          }'''
+          new = '''impl<'de> Deserialize<'de> for MaybeMapInfoTypeEntry {
+              fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+              where
+                  D: Deserializer<'de>,
+              {
+                  let raw: Vec<String> = Vec::deserialize(deserializer)?;
+                  let Some((first, rest)) = raw.split_first() else {
+                      return Err(serde::de::Error::custom("Empty map info entry"));
+                  };
+
+                  let Ok(map_info_type) = MapInfoType::try_from(first.as_str()) else {
+                      return Ok(MaybeMapInfoTypeEntry(None));
+                  };
+
+                  Ok(MaybeMapInfoTypeEntry(Some(MapInfoTypeEntry(
+                      map_info_type,
+                      match map_info_type {
+                          MapInfoType::Outline => process_map_info_outline_entries(rest),
+                          MapInfoType::Room => process_map_info_room_entries(rest),
+                          MapInfoType::BlockLine => process_map_info_room_entries(rest),
+                          MapInfoType::Unknown5 => Vec::new(),
+                      },
+                  ))))
+              }
+          }'''
+          if old not in s:
+              raise SystemExit("Could not locate MapInfoTypeEntry Deserialize implementation")
+          s = s.replace(old, new, 1)
+
+          old = '''        let entries: Vec<MapInfoTypeEntry> = serde_json::from_slice(&raw)
+              .map_err(|err| PyValueError::new_err(format!("Invalid map info: {err}")))?;
+          entries.into_iter().for_each(|MapInfoTypeEntry(t, v)| {
+              if !v.is_empty() {
+                  self.data.insert(t, v);
+              }
+          });'''
+          new = '''        let entries: Vec<MaybeMapInfoTypeEntry> = serde_json::from_slice(&raw)
+              .map_err(|err| PyValueError::new_err(format!("Invalid map info: {err}")))?;
+          entries
+              .into_iter()
+              .filter_map(|MaybeMapInfoTypeEntry(entry)| entry)
+              .for_each(|MapInfoTypeEntry(t, v)| {
+                  if !v.is_empty() {
+                      self.data.insert(t, v);
+                  }
+              });'''
+          if old not in s:
+              raise SystemExit("Could not locate MapInfo::set deserialization block")
+          p.write_text(s.replace(old, new, 1))
+
+          # Fail early if the official 18.9.0 API or patch markers are absent.
+          assert "class AccountCredentials" in Path("deebot_client/models.py").read_text()
+          assert "outlineVer" in Path("deebot_client/messages/json/map/__init__.py").read_text()
+          assert "MaybeMapInfoTypeEntry" in Path("src/map/map_info.rs").read_text()
+          print("Applied map compatibility patch; preserved official 18.9.0 Python API.")
+          PY
 
       - name: Build wheel for Home Assistant OS (x86_64, musllinux)
         uses: PyO3/maturin-action@86b9d133d34bc1b40018696f782949dac11bd380 # v1.49.4
