@@ -1,4 +1,4 @@
-name: Build PR 1863 deebot-client wheel
+name: Build PR 1863 patch on deebot-client 18.9.0
 
 on:
   push:
@@ -16,13 +16,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - name: Check out the exact PR 1863 source
+      - name: Check out official deebot-client 18.9.0
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          repository: hezide/client.py
-          ref: c7a38f7e0d81ae998ee3d457660406a6af4a9f56
+          repository: DeebotUniverse/client.py
+          ref: 18.9.0
           path: source
           persist-credentials: false
+
+      - name: Apply only the PR 1863 map compatibility patch
+        working-directory: source
+        run: |
+          curl --fail --silent --show-error --location https://github.com/DeebotUniverse/client.py/pull/1863.patch -o /tmp/pr1863.patch
+          git apply --check /tmp/pr1863.patch
+          git apply /tmp/pr1863.patch
+          grep -q "class AccountCredentials" deebot_client/models.py
+          grep -q "outlineVer" deebot_client/messages/json/map/__init__.py
+          grep -q "MaybeMapInfoTypeEntry" src/map/map_info.rs
 
       - name: Build wheel for Home Assistant OS (x86_64, musllinux)
         uses: PyO3/maturin-action@86b9d133d34bc1b40018696f782949dac11bd380 # v1.49.4
@@ -34,33 +44,45 @@ jobs:
           working-directory: source
           args: --release --out dist -i python3.14
 
-      - name: Verify wheel metadata
+      - name: Verify wheel metadata and required API
         working-directory: source
         run: |
           python - <<'PY'
           from pathlib import Path
+          from zipfile import ZipFile
           wheels = list(Path("dist").glob("*.whl"))
           if len(wheels) != 1:
               raise SystemExit(f"Expected exactly one wheel, found: {wheels}")
-          name = wheels[0].name
+          wheel = wheels[0]
+          name = wheel.name
           print(f"Built wheel: {name}")
-          if "cp314" not in name or "x86_64" not in name or "musllinux" not in name:
-              raise SystemExit(f"Wheel tags do not match the target: {name}")
+          if "18.9.0" not in name or "cp314" not in name or "x86_64" not in name or "musllinux" not in name:
+              raise SystemExit(f"Wheel tags/version do not match target: {name}")
+          with ZipFile(wheel) as z:
+              models = z.read("deebot_client/models.py").decode()
+              map_handler = z.read("deebot_client/messages/json/map/__init__.py").decode()
+              rust_src = Path("src/map/map_info.rs").read_text()
+              if "class AccountCredentials" not in models:
+                  raise SystemExit("AccountCredentials missing from wheel")
+              if 'outline_version != "1"' not in map_handler and "outlineVer" not in map_handler:
+                  raise SystemExit("Map outline version handler missing")
+              if "MaybeMapInfoTypeEntry" not in rust_src:
+                  raise SystemExit("Unknown map layer compatibility patch missing")
           PY
 
       - name: Upload wheel artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: deebot-client-pr1863-cp314-x86_64-musllinux
+          name: deebot-client-18.9.0-pr1863-cp314-x86_64-musllinux
           path: source/dist/*.whl
           if-no-files-found: error
           retention-days: 7
 
-      - name: Publish wheel as a GitHub Release asset
+      - name: Publish compatibility wheel as a GitHub Release asset
         working-directory: source
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create --repo hanam317/deebot-x11-map-building pr1863-wheel-2 dist/*.whl \
-            --title "deebot-client PR 1863 wheel" \
-            --notes "Built from hezide/client.py commit c7a38f7e0d81ae998ee3d457660406a6af4a9f56 for CPython 3.14, Linux x86_64 musllinux_1_2."
+          gh release create --repo hanam317/deebot-x11-map-building pr1863-18.9.0-compat-1 dist/*.whl \
+            --title "deebot-client 18.9.0 + PR 1863 map compatibility" \
+            --notes "Built from official DeebotUniverse/client.py 18.9.0 with only the map compatibility changes from PR #1863. Includes AccountCredentials API required by Home Assistant 2026.12.3. CPython 3.14, Linux x86_64 musllinux_1_2."
