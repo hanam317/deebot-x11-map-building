@@ -120,11 +120,13 @@ jobs:
           print("Applied map compatibility changes and preserved official 18.9.0 API.")
           PY
 
+      - name: Set package version to match the official 18.9.0 release
+        run: sed -i 's/^version = ".*"/version = "18.9.0"/' source/pyproject.toml
+
       - name: Build wheel for Home Assistant OS (x86_64, musllinux)
-        uses: PyO3/maturin-action@86b9d133d34bc1b40018696f782949dac11bd380 # v1.49.4
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           command: build
-          maturin-version: v1.15.0
           target: x86_64
           manylinux: musllinux_1_2
           working-directory: source
@@ -150,10 +152,18 @@ jobs:
               rust_src = Path("src/map/map_info.rs").read_text()
               if "class AccountCredentials" not in models:
                   raise SystemExit("AccountCredentials missing from wheel")
-              if 'outline_version != "1"' not in map_handler and "outlineVer" not in map_handler:
-                  raise SystemExit("Map outline version handler missing")
+              metadata_files = [n for n in z.namelist() if n.endswith(".dist-info/METADATA")]
+              if len(metadata_files) != 1:
+                  raise SystemExit(f"Expected one wheel METADATA file, found: {metadata_files}")
+              metadata = z.read(metadata_files[0]).decode()
+              if "\\nVersion: 18.9.0\\n" not in "\\n" + metadata:
+                  raise SystemExit("Wheel metadata version is not 18.9.0")
+              if not any(n.endswith(".so") for n in z.namelist()):
+                  raise SystemExit("Compiled Rust extension missing from wheel")
+              if 'if data.get("outlineVer") == "0":' not in map_handler or 'outline_version != "1"' in map_handler:
+                  raise SystemExit("Map outline version compatibility patch missing from wheel")
               if "MaybeMapInfoTypeEntry" not in rust_src:
-                  raise SystemExit("Unknown map layer compatibility patch missing")
+                  raise SystemExit("Unknown map layer compatibility patch missing from Rust source")
           PY
 
       - name: Upload wheel artifact
